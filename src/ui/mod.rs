@@ -3,7 +3,6 @@ pub mod credits;
 pub mod ideas;
 pub mod today;
 pub mod widgets;
-pub mod workflow;
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
@@ -39,7 +38,6 @@ pub fn render(app: &App, frame: &mut Frame) {
         Tab::Today => today::render(app, frame, rows[1]),
         Tab::Credits => credits::render(app, frame, rows[1]),
         Tab::Ideas => ideas::render(app, frame, rows[1]),
-        Tab::Workflow => workflow::render(app, frame, rows[1]),
         Tab::Assets => assets::render(app, frame, rows[1]),
     }
     render_footer(app, frame, rows[2]);
@@ -89,9 +87,9 @@ fn render_header(app: &App, frame: &mut Frame, area: Rect) {
 
 fn render_footer(app: &App, frame: &mut Frame, area: Rect) {
     let hints = if app.tab == Tab::Assets {
-        "1-5 切换 · j/k 移动 · space 选择 · c 复制 · r 重扫 · ? 帮助 · q 退出"
+        "1-4 切换 · j/k 移动 · space 选择 · c 复制 · r 重扫 · ? 帮助 · q 退出"
     } else {
-        "1-5 切换 · j/k 移动 · space 领取 · n 新建 · e/d 编辑/删除 · ? 帮助 · q 退出"
+        "1-4 切换 · j/k 移动 · space 领取 · n 新建 · e/d 编辑/删除 · ? 帮助 · q 退出"
     };
     let line1 = Rect {
         x: area.x,
@@ -552,7 +550,6 @@ mod tests {
                 crate::app::Tab::Today,
                 crate::app::Tab::Credits,
                 crate::app::Tab::Ideas,
-                crate::app::Tab::Workflow,
                 crate::app::Tab::Assets,
             ] {
                 app.tab = tab;
@@ -613,26 +610,14 @@ mod tests {
     }
 
     #[test]
-    fn workflow_renders_default_and_custom_definitions() {
-        let mut app = app();
-        app.tab = crate::app::Tab::Workflow;
+    fn header_lists_four_tabs_with_assets_fourth() {
+        let app = app();
         let rendered = text(&app, 120, 30);
-        assert!(rendered.contains("开发流程"));
-        assert!(rendered.contains("目的"));
-        assert!(rendered.contains("盘点领粮"));
-
-        app.workflow = vec![crate::domain::WorkflowStage {
-            id: "custom".into(),
-            name: "自定义阶段".into(),
-            purpose: "自定义目的".into(),
-            tools: vec!["tool".into()],
-            skills: vec![],
-            manages: vec![],
-            exit: "完成".into(),
-        }];
-        app.workflow_sel = 0;
-        let rendered = text(&app, 100, 30);
-        assert!(rendered.contains("自定义阶段"));
+        for needle in ["1今日", "2羊毛", "3灵感", "4装备"] {
+            assert!(rendered.contains(needle), "missing {needle}");
+        }
+        assert!(!rendered.contains("4流程"));
+        assert!(!rendered.contains("5装备"));
     }
 
     #[test]

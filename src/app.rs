@@ -47,25 +47,17 @@ pub enum Tab {
     Today,
     Credits,
     Ideas,
-    Workflow,
     Assets,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
-        Tab::Today,
-        Tab::Credits,
-        Tab::Ideas,
-        Tab::Workflow,
-        Tab::Assets,
-    ];
+    pub const ALL: [Tab; 4] = [Tab::Today, Tab::Credits, Tab::Ideas, Tab::Assets];
 
     pub fn title(self) -> &'static str {
         match self {
             Tab::Today => "今日",
             Tab::Credits => "羊毛",
             Tab::Ideas => "灵感",
-            Tab::Workflow => "流程",
             Tab::Assets => "装备",
         }
     }
@@ -74,8 +66,7 @@ impl Tab {
         match self {
             Tab::Today => Tab::Credits,
             Tab::Credits => Tab::Ideas,
-            Tab::Ideas => Tab::Workflow,
-            Tab::Workflow => Tab::Assets,
+            Tab::Ideas => Tab::Assets,
             Tab::Assets => Tab::Today,
         }
     }
@@ -85,8 +76,7 @@ impl Tab {
             Tab::Today => Tab::Assets,
             Tab::Credits => Tab::Today,
             Tab::Ideas => Tab::Credits,
-            Tab::Workflow => Tab::Ideas,
-            Tab::Assets => Tab::Workflow,
+            Tab::Assets => Tab::Ideas,
         }
     }
 }
@@ -128,10 +118,9 @@ pub enum Msg {
 }
 
 pub const KEYMAP: &[(&str, &str)] = &[
-    ("1-5", "切换今日/羊毛/灵感/流程/装备"),
+    ("1-4", "切换今日/羊毛/灵感/装备"),
     ("Tab", "下一个视图"),
     ("j / k", "上下移动"),
-    ("h / l", "流程阶段左右移动"),
     ("Space", "领取选中项 / 选择资产"),
     ("c", "复制选中资产（装备视图）"),
     ("Enter", "直接开工（灵感视图）"),
@@ -731,7 +720,6 @@ pub struct App {
     pub today_sel: usize,
     pub credits_sel: usize,
     pub ideas_sel: usize,
-    pub workflow_sel: usize,
     pub asset_store: PathBuf,
     pub project_dir: PathBuf,
     pub assets: Vec<AssetUnit>,
@@ -793,7 +781,6 @@ impl App {
             today_sel: 0,
             credits_sel: 0,
             ideas_sel: 0,
-            workflow_sel: 0,
             asset_store: assets::default_store(),
             project_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             assets: Vec::new(),
@@ -847,7 +834,6 @@ impl App {
             today_sel: 0,
             credits_sel: 0,
             ideas_sel: 0,
-            workflow_sel: 0,
             asset_store: PathBuf::from("/tmp/dev-workbench-test/agentctl"),
             project_dir: PathBuf::from("/tmp/dev-workbench-test/project"),
             assets: Vec::new(),
@@ -1409,15 +1395,12 @@ impl App {
             KeyCode::Char('1') => self.set_tab(Tab::Today),
             KeyCode::Char('2') => self.set_tab(Tab::Credits),
             KeyCode::Char('3') => self.set_tab(Tab::Ideas),
-            KeyCode::Char('4') => self.set_tab(Tab::Workflow),
-            KeyCode::Char('5') => self.set_tab(Tab::Assets),
+            KeyCode::Char('4') => self.set_tab(Tab::Assets),
             KeyCode::Tab => self.set_tab(self.tab.next()),
             KeyCode::BackTab => self.set_tab(self.tab.prev()),
             KeyCode::Esc => self.status.clear(),
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
-            KeyCode::Right | KeyCode::Char('l') => self.move_horizontal(1),
-            KeyCode::Left | KeyCode::Char('h') => self.move_horizontal(-1),
             KeyCode::Char(' ') => {
                 if self.tab == Tab::Assets {
                     self.toggle_asset_selection();
@@ -1838,7 +1821,6 @@ impl App {
             Tab::Today => self.claimable_offers().len(),
             Tab::Credits => self.filtered_offers().len(),
             Tab::Ideas => self.store.state.ideas.len(),
-            Tab::Workflow => self.workflow.len(),
             Tab::Assets => self.assets.len(),
         }
     }
@@ -1849,7 +1831,6 @@ impl App {
             Tab::Today => self.today_sel = clamp_index(self.today_sel, len),
             Tab::Credits => self.credits_sel = clamp_index(self.credits_sel, len),
             Tab::Ideas => self.ideas_sel = clamp_index(self.ideas_sel, len),
-            Tab::Workflow => self.workflow_sel = clamp_index(self.workflow_sel, len),
             Tab::Assets => self.asset_sel = clamp_index(self.asset_sel, len),
         }
     }
@@ -1863,16 +1844,9 @@ impl App {
             Tab::Today => &mut self.today_sel,
             Tab::Credits => &mut self.credits_sel,
             Tab::Ideas => &mut self.ideas_sel,
-            Tab::Workflow => &mut self.workflow_sel,
             Tab::Assets => &mut self.asset_sel,
         };
         *current = ((*current as isize + delta).rem_euclid(len as isize)) as usize;
-    }
-
-    fn move_horizontal(&mut self, delta: isize) {
-        if self.tab == Tab::Workflow {
-            self.move_selection(delta);
-        }
     }
 
     pub fn filtered_offers(&self) -> Vec<&Offer> {
@@ -1909,10 +1883,6 @@ impl App {
 
     pub fn selected_idea(&self) -> Option<&Idea> {
         self.store.state.ideas.get(self.ideas_sel)
-    }
-
-    pub fn selected_stage(&self) -> Option<&WorkflowStage> {
-        self.workflow.get(self.workflow_sel)
     }
 
     fn selected_offer_id(&self) -> Option<String> {
@@ -1994,9 +1964,7 @@ impl App {
     fn new_item(&mut self) {
         match self.tab {
             Tab::Credits => self.modals.push(Modal::Offer(Box::default())),
-            Tab::Ideas => self.modals.push(Modal::Idea(IdeaForm::new())),
-            Tab::Today => self.modals.push(Modal::Idea(IdeaForm::new())),
-            Tab::Workflow => self.set_status("流程定义由 workflow.toml 管理"),
+            Tab::Ideas | Tab::Today => self.modals.push(Modal::Idea(IdeaForm::new())),
             Tab::Assets => {}
         }
     }
@@ -2015,7 +1983,7 @@ impl App {
                     self.modals.push(Modal::Idea(form));
                 }
             }
-            Tab::Workflow | Tab::Assets => {}
+            Tab::Assets => {}
         }
     }
 
@@ -2033,7 +2001,7 @@ impl App {
                         .push(Modal::ConfirmDelete(DeleteTarget::Idea(idea.id.clone())));
                 }
             }
-            Tab::Workflow | Tab::Assets => {}
+            Tab::Assets => {}
         }
     }
 
@@ -2351,20 +2319,6 @@ impl App {
             .find(|idea| idea.id == focus.idea_id)
     }
 
-    pub fn stage_counts(&self) -> Vec<usize> {
-        self.workflow
-            .iter()
-            .map(|stage| {
-                self.store
-                    .state
-                    .ideas
-                    .iter()
-                    .filter(|idea| idea.stage == stage.id)
-                    .count()
-            })
-            .collect()
-    }
-
     pub fn offer_by_id(&self, id: &str) -> Option<&Offer> {
         self.offers.iter().find(|offer| offer.id == id)
     }
@@ -2472,18 +2426,22 @@ mod tests {
     #[test]
     fn number_keys_switch_tabs() {
         let (mut app, _) = app();
+        press(&mut app, KeyCode::Char('1'));
+        assert_eq!(app.tab, Tab::Today);
         press(&mut app, KeyCode::Char('2'));
         assert_eq!(app.tab, Tab::Credits);
         press(&mut app, KeyCode::Char('3'));
         assert_eq!(app.tab, Tab::Ideas);
         press(&mut app, KeyCode::Char('4'));
-        assert_eq!(app.tab, Tab::Workflow);
+        assert_eq!(app.tab, Tab::Assets);
         press(&mut app, KeyCode::Char('5'));
         assert_eq!(app.tab, Tab::Assets);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.tab, Tab::Today);
         press(&mut app, KeyCode::BackTab);
         assert_eq!(app.tab, Tab::Assets);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(app.tab, Tab::Ideas);
     }
 
     #[test]

@@ -126,7 +126,7 @@ fn assets_copy_flow_writes_project_files_then_skips_existing() {
     app.asset_store = store;
     app.project_dir = project.clone();
 
-    press(&mut app, KeyCode::Char('5'));
+    press(&mut app, KeyCode::Char('4'));
     assert_eq!(app.tab, dev_workbench::app::Tab::Assets);
     assert_eq!(app.assets.len(), 3);
 
