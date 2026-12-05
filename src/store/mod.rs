@@ -23,6 +23,93 @@ pub struct Focus {
     pub idea_id: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingOp {
+    Create,
+    Update,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RemoteRef {
+    #[serde(default)]
+    pub record_id: Option<String>,
+    #[serde(default)]
+    pub last_modified_ms: i64,
+    #[serde(default)]
+    pub pending: Option<PendingOp>,
+    #[serde(default)]
+    pub pushed_updated_at: Option<chrono::DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingDelete {
+    pub idea_id: String,
+    pub record_id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct FeishuState {
+    #[serde(default)]
+    pub records: BTreeMap<String, RemoteRef>,
+    #[serde(default)]
+    pub pending_deletes: Vec<PendingDelete>,
+    #[serde(default)]
+    pub last_sync_at: Option<chrono::DateTime<Utc>>,
+}
+
+impl FeishuState {
+    pub fn pending_count(&self) -> usize {
+        self.records
+            .values()
+            .filter(|record| record.pending.is_some())
+            .count()
+            + self.pending_deletes.len()
+    }
+
+    pub fn mark_pending(&mut self, idea_id: &str, op: PendingOp) {
+        let entry = self.records.entry(idea_id.to_string()).or_default();
+        let op = if entry.record_id.is_none() {
+            PendingOp::Create
+        } else {
+            op
+        };
+        if entry.pending != Some(PendingOp::Create) {
+            entry.pending = Some(op);
+        }
+        entry.pushed_updated_at = None;
+    }
+
+    pub fn record_id(&self, idea_id: &str) -> Option<&str> {
+        self.records
+            .get(idea_id)
+            .and_then(|record| record.record_id.as_deref())
+            .filter(|id| !id.is_empty())
+    }
+
+    pub fn set_remote(&mut self, idea_id: &str, record_id: String, last_modified_ms: i64) {
+        let entry = self.records.entry(idea_id.to_string()).or_default();
+        entry.record_id = Some(record_id);
+        entry.last_modified_ms = last_modified_ms;
+        entry.pending = None;
+        entry.pushed_updated_at = None;
+    }
+
+    pub fn queue_delete(&mut self, idea_id: &str) -> bool {
+        let Some(record) = self.records.remove(idea_id) else {
+            return false;
+        };
+        let Some(record_id) = record.record_id.filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        self.pending_deletes.push(PendingDelete {
+            idea_id: idea_id.to_string(),
+            record_id,
+        });
+        true
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct State {
     #[serde(default = "default_schema")]
@@ -49,6 +136,8 @@ pub struct State {
     pub focus: Option<Focus>,
     #[serde(default)]
     pub notify: NotifyState,
+    #[serde(default)]
+    pub feishu: FeishuState,
 }
 
 fn default_schema() -> u32 {
@@ -69,6 +158,7 @@ impl Default for State {
             ideas: Vec::new(),
             focus: None,
             notify: NotifyState::default(),
+            feishu: FeishuState::default(),
         }
     }
 }
@@ -395,5 +485,48 @@ mod tests {
         let removed = store.remove_last_grant_for("o").unwrap();
         assert_eq!(removed.id, "g2");
         assert_eq!(store.state.grants.len(), 1);
+    }
+
+    #[test]
+    fn old_state_without_feishu_section_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        fs::write(&path, br#"{"schema_version":1,"ideas":[]}"#).unwrap();
+        let store = Store::load(Some(path));
+        assert!(store.warning.is_none());
+        assert_eq!(store.state.feishu.pending_count(), 0);
+        assert_eq!(store.state.schema_version, 1);
+    }
+
+    #[test]
+    fn pending_mark_and_delete_queue() {
+        let mut state = FeishuState::default();
+        state.mark_pending("i1", PendingOp::Update);
+        assert_eq!(state.records["i1"].pending, Some(PendingOp::Create));
+        assert_eq!(state.pending_count(), 1);
+
+        state.set_remote("i1", "rec-1".into(), 42);
+        state.mark_pending("i1", PendingOp::Update);
+        assert_eq!(state.records["i1"].pending, Some(PendingOp::Update));
+        assert_eq!(state.record_id("i1"), Some("rec-1"));
+
+        assert!(state.queue_delete("i1"));
+        assert_eq!(state.pending_count(), 1);
+        assert_eq!(state.pending_deletes[0].record_id, "rec-1");
+        assert!(!state.queue_delete("never-synced"));
+    }
+
+    #[test]
+    fn feishu_metadata_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut store = Store::load(Some(path.clone()));
+        store.state.feishu.mark_pending("i1", PendingOp::Create);
+        store.state.feishu.last_sync_at = Some(Utc::now());
+        store.save().unwrap();
+
+        let loaded = Store::load(Some(path));
+        assert_eq!(loaded.state.feishu.pending_count(), 1);
+        assert!(loaded.state.feishu.last_sync_at.is_some());
     }
 }

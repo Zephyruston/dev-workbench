@@ -2,9 +2,9 @@
 
 ## Project Structure & Module Organization
 
-`src/domain/` contains platform-independent models and business rules; `src/store/` handles JSON persistence, seed data, and recovery; `src/feed.rs` fetches and parses the credits feed. `src/app.rs` owns application state and key handling, `src/ui/` renders ratatui views, and `src/lib.rs` runs the terminal loop. `src/main.rs` is the binary entry point.
+`src/domain/` contains platform-independent models and business rules; `src/store/` handles JSON persistence, seed data, and recovery; `src/feed.rs` fetches and parses the credits feed. `src/feishu/` contains the optional Feishu Base sync (device-flow auth, field mapping, sync planner, background worker). `src/app.rs` owns application state and key handling, `src/ui/` renders ratatui views, and `src/lib.rs` runs the terminal loop. `src/main.rs` is the binary entry point.
 
-Integration tests live in `tests/e2e.rs`. `assets/seed.json` supplies the bundled offer catalog, while `assets/workflow.toml` defines the default seven-stage workflow. User documentation is in `docs/`; current and proposed OpenSpec artifacts are in `openspec/specs/` and `openspec/changes/`.
+Integration tests live in `tests/e2e.rs`. `assets/seed.json` supplies the bundled offer catalog, while `assets/workflow.toml` defines the default seven-stage workflow. User documentation is in `docs/` (including `docs/feishu.md` for Base setup); current and proposed OpenSpec artifacts are in `openspec/specs/` and `openspec/changes/`.
 
 ## Build, Test, and Development Commands
 

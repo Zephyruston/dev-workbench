@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -15,7 +15,12 @@ use crate::domain::{
     SystemClock, Trigger, Window, WorkflowStage, balances, expiring, format_amount, verdict,
 };
 use crate::feed::{self, FeedData};
-use crate::store::{Focus, Store, seed};
+use crate::feishu::mapping::{from_remote, resolve_fields};
+use crate::feishu::{
+    self, ApiError, Command as FeishuCommand, ErrorKind as FeishuErrorKind, Event as FeishuEvent,
+    FeishuAuth, FeishuConfig,
+};
+use crate::store::{Focus, PendingDelete, PendingOp, Store, seed};
 
 const SEED_MATCH_KEYS: &[(&str, &str)] = &[
     ("doubao", "豆包电脑版每天签到"),
@@ -140,10 +145,32 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("p / P", "阶段前进 / 回退"),
     ("x", "搁置 / 取消搁置"),
     ("f", "切换羊毛过滤"),
-    ("r", "刷新资讯 / 重新扫描资产"),
+    ("r", "刷新资讯 / 重新扫描资产 / 同步灵感"),
+    ("b", "飞书连接（灵感视图）"),
     ("?", "帮助"),
     ("q", "退出"),
 ];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeishuStatus {
+    NotConfigured,
+    NeedsAuth,
+    Syncing,
+    Synced,
+    Offline,
+    Failed(String),
+}
+
+#[derive(Debug, Clone)]
+pub enum FeishuModal {
+    NotConfigured,
+    Authorizing {
+        url: String,
+        code: String,
+        expires_in: u64,
+    },
+    Error(String),
+}
 
 #[derive(Debug, Clone)]
 pub struct Toast {
@@ -690,6 +717,7 @@ pub enum Modal {
     ConfirmStage(StageMoveConfirm),
     ConfirmStart(StartConfirm),
     IdeaLink(IdeaLinkForm),
+    Feishu(FeishuModal),
 }
 
 pub struct App {
@@ -721,6 +749,12 @@ pub struct App {
     id_counter: u64,
     last_claimable: HashSet<String>,
     refresh_rx: Option<Receiver<Result<FeedData, String>>>,
+    pub feishu_status: FeishuStatus,
+    pub feishu_syncing: bool,
+    feishu_queued: bool,
+    feishu_retry_at: Option<DateTime<Utc>>,
+    feishu_tx: Option<Sender<FeishuCommand>>,
+    feishu_rx: Option<Receiver<FeishuEvent>>,
 }
 
 impl App {
@@ -736,6 +770,17 @@ impl App {
             }
         } else {
             (default_stages(), None)
+        };
+        let (feishu_tx, feishu_rx) = feishu::worker::spawn(data_dir.clone());
+        let feishu_config = FeishuConfig::load(&data_dir).unwrap_or_default();
+        let feishu_auth = FeishuAuth::load(&data_dir).unwrap_or_default();
+        let feishu_ready = feishu_config.configured() && feishu_auth.refresh_valid(Utc::now());
+        let feishu_status = if !feishu_config.configured() {
+            FeishuStatus::NotConfigured
+        } else if feishu_ready {
+            FeishuStatus::Synced
+        } else {
+            FeishuStatus::NeedsAuth
         };
         let mut app = Self {
             store,
@@ -766,6 +811,12 @@ impl App {
             id_counter: 0,
             last_claimable: HashSet::new(),
             refresh_rx: None,
+            feishu_status,
+            feishu_syncing: false,
+            feishu_queued: false,
+            feishu_retry_at: None,
+            feishu_tx: Some(feishu_tx),
+            feishu_rx: Some(feishu_rx),
         };
         if !app.store.state.fetched_offers.is_empty() {
             app.migrate_seed_history();
@@ -775,6 +826,9 @@ impl App {
         app.sync_claimable_baseline();
         app.evaluate_notify(false);
         app.refresh_rx = Some(feed::spawn_refresh());
+        if feishu_ready {
+            app.request_sync();
+        }
         app
     }
 
@@ -811,6 +865,12 @@ impl App {
             id_counter: 0,
             last_claimable: HashSet::new(),
             refresh_rx: None,
+            feishu_status: FeishuStatus::NotConfigured,
+            feishu_syncing: false,
+            feishu_queued: false,
+            feishu_retry_at: None,
+            feishu_tx: None,
+            feishu_rx: None,
         };
         app.sync_claimable_baseline();
         app
@@ -902,10 +962,417 @@ impl App {
         self.toast("正在刷新资讯...");
     }
 
+    pub fn feishu_badge(&self) -> String {
+        let pending = self.store.state.feishu.pending_count();
+        match &self.feishu_status {
+            FeishuStatus::NotConfigured => "未连接".into(),
+            FeishuStatus::NeedsAuth => "待授权".into(),
+            FeishuStatus::Syncing => "同步中".into(),
+            FeishuStatus::Synced => self
+                .store
+                .state
+                .feishu
+                .last_sync_at
+                .map(|at| format!("已同步 {}", at.with_timezone(&cn_tz()).format("%H:%M")))
+                .unwrap_or_else(|| "已连接".into()),
+            FeishuStatus::Offline => format!("离线 待传{pending}"),
+            FeishuStatus::Failed(_) => "同步失败".into(),
+        }
+    }
+
+    pub fn feishu_detail(&self) -> String {
+        let pending = self.store.state.feishu.pending_count();
+        let last = self
+            .store
+            .state
+            .feishu
+            .last_sync_at
+            .map(|at| at.with_timezone(&cn_tz()).format("%m-%d %H:%M").to_string());
+        let mut text = match &self.feishu_status {
+            FeishuStatus::NotConfigured => {
+                "未连接飞书：在 feishu.toml 填写应用，按 b 连接".to_string()
+            }
+            FeishuStatus::NeedsAuth => "待授权：按 b 完成飞书授权".to_string(),
+            FeishuStatus::Syncing => "正在同步飞书".to_string(),
+            FeishuStatus::Synced => last
+                .as_deref()
+                .map(|at| format!("飞书已同步 · 最近 {at}"))
+                .unwrap_or_else(|| "飞书已连接，等待首次同步".into()),
+            FeishuStatus::Offline => "飞书离线：本地可继续编辑，联网后自动补传".into(),
+            FeishuStatus::Failed(message) => format!("飞书同步失败：{message}"),
+        };
+        if pending > 0
+            && matches!(
+                self.feishu_status,
+                FeishuStatus::Synced | FeishuStatus::Offline | FeishuStatus::Syncing
+            )
+        {
+            text.push_str(&format!(" · 待上传 {pending}"));
+        }
+        text
+    }
+
+    fn request_sync(&mut self) {
+        if self.feishu_tx.is_none() || matches!(self.feishu_status, FeishuStatus::NotConfigured) {
+            return;
+        }
+        if self.feishu_syncing {
+            self.feishu_queued = true;
+            return;
+        }
+        self.feishu_syncing = true;
+        self.feishu_queued = false;
+        self.feishu_retry_at = None;
+        self.feishu_status = FeishuStatus::Syncing;
+        let sent = self
+            .feishu_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(FeishuCommand::Sync).is_ok());
+        if !sent {
+            self.feishu_syncing = false;
+            self.feishu_status = FeishuStatus::Failed("同步线程未运行".into());
+        }
+    }
+
+    fn poll_feishu(&mut self) {
+        let Some(rx) = self.feishu_rx.take() else {
+            return;
+        };
+        loop {
+            match rx.try_recv() {
+                Ok(event) => self.handle_feishu_event(event),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        self.feishu_rx = Some(rx);
+
+        if !self.feishu_syncing && self.feishu_queued {
+            self.feishu_queued = false;
+            self.request_sync();
+        }
+        if !self.feishu_syncing
+            && let Some(at) = self.feishu_retry_at
+            && self.now() >= at
+        {
+            self.feishu_retry_at = None;
+            self.request_sync();
+        }
+    }
+
+    fn handle_feishu_event(&mut self, event: FeishuEvent) {
+        match event {
+            FeishuEvent::RemoteSnapshot { records, fields } => {
+                self.on_remote_snapshot(records, fields);
+            }
+            FeishuEvent::ExecReport(report) => self.apply_exec_report(report),
+            FeishuEvent::SyncDone { conflicts, error } => {
+                self.feishu_syncing = false;
+                match error {
+                    Some(err) => self.on_sync_failure(err),
+                    None => {
+                        self.store.state.feishu.last_sync_at = Some(self.now());
+                        self.feishu_status = FeishuStatus::Synced;
+                        self.save();
+                        let pending = self.store.state.feishu.pending_count();
+                        if conflicts > 0 {
+                            self.toast(format!("飞书已同步 · 覆盖 {conflicts} 条远端修改"));
+                        } else if pending > 0 {
+                            self.toast(format!("飞书已同步 · 待上传 {pending}"));
+                        } else {
+                            self.toast("飞书已同步");
+                        }
+                        if self.feishu_queued {
+                            self.feishu_queued = false;
+                            self.request_sync();
+                        }
+                    }
+                }
+            }
+            FeishuEvent::AuthPrompt {
+                url,
+                code,
+                expires_in,
+            } => {
+                self.modals
+                    .retain(|modal| !matches!(modal, Modal::Feishu(_)));
+                self.modals.push(Modal::Feishu(FeishuModal::Authorizing {
+                    url,
+                    code,
+                    expires_in,
+                }));
+                self.toast("请在浏览器完成飞书授权");
+            }
+            FeishuEvent::AuthDone(Ok(())) => {
+                self.modals
+                    .retain(|modal| !matches!(modal, Modal::Feishu(_)));
+                self.feishu_status = FeishuStatus::Synced;
+                self.toast("已连接飞书");
+                self.request_sync();
+            }
+            FeishuEvent::AuthDone(Err(message)) => {
+                let message = feishu::redact(&message);
+                self.feishu_status = FeishuStatus::NeedsAuth;
+                self.modals
+                    .retain(|modal| !matches!(modal, Modal::Feishu(_)));
+                self.modals
+                    .push(Modal::Feishu(FeishuModal::Error(message.clone())));
+                self.set_status(message);
+            }
+            FeishuEvent::NeedAuth(message) => {
+                self.feishu_syncing = false;
+                self.feishu_status = FeishuStatus::NeedsAuth;
+                self.set_status(feishu::redact(&message));
+            }
+            FeishuEvent::Failed(err) => {
+                self.feishu_syncing = false;
+                self.on_sync_failure(err);
+            }
+        }
+    }
+
+    fn on_remote_snapshot(
+        &mut self,
+        records: Vec<feishu::mapping::RemoteRecord>,
+        defs: Vec<feishu::mapping::FieldDef>,
+    ) {
+        let config = FeishuConfig::load(&self.data_dir).unwrap_or_default();
+        let names = match resolve_fields(&defs, &config.field_ids) {
+            Ok(names) => names,
+            Err(message) => {
+                self.feishu_syncing = false;
+                self.feishu_status = FeishuStatus::Failed(message.clone());
+                self.set_status(message);
+                return;
+            }
+        };
+        let plan = feishu::sync::plan(
+            &self.store.state.ideas,
+            &records,
+            &self.store.state.feishu,
+            &names,
+            &self.workflow,
+        );
+        let now = self.now();
+        let workflow = self.workflow.clone();
+
+        for (idea_id, record) in &plan.remote_updates {
+            if let Some(idea) = self
+                .store
+                .state
+                .ideas
+                .iter_mut()
+                .find(|idea| &idea.id == idea_id)
+            {
+                let mut updated = from_remote(record, &names, &workflow, now);
+                updated.id = idea_id.clone();
+                *idea = updated;
+            }
+        }
+        for (idea_id, record_id, last_modified) in &plan.linked {
+            if self
+                .store
+                .state
+                .ideas
+                .iter()
+                .any(|idea| &idea.id == idea_id)
+            {
+                self.store
+                    .state
+                    .feishu
+                    .set_remote(idea_id, record_id.clone(), *last_modified);
+            }
+        }
+        for record in &plan.imports {
+            let idea = from_remote(record, &names, &workflow, now);
+            if !self
+                .store
+                .state
+                .ideas
+                .iter()
+                .any(|existing| existing.id == idea.id)
+            {
+                self.store.state.feishu.set_remote(
+                    &idea.id,
+                    record.record_id.clone(),
+                    record.last_modified_ms,
+                );
+                self.store.state.ideas.push(idea);
+            }
+        }
+        for idea_id in &plan.local_removals {
+            self.store.state.ideas.retain(|idea| &idea.id != idea_id);
+            self.store.state.feishu.records.remove(idea_id);
+            if self
+                .store
+                .state
+                .focus
+                .as_ref()
+                .is_some_and(|focus| &focus.idea_id == idea_id)
+            {
+                self.store.state.focus = None;
+            }
+        }
+        self.save();
+        self.send_execute(plan.actions, plan.conflicts);
+    }
+
+    fn send_execute(&mut self, actions: feishu::sync::Actions, conflicts: usize) {
+        for action in &actions.creates {
+            self.store
+                .state
+                .feishu
+                .records
+                .entry(action.idea_id.clone())
+                .or_default()
+                .pushed_updated_at = Some(action.version);
+        }
+        for action in &actions.updates {
+            let meta = self
+                .store
+                .state
+                .feishu
+                .records
+                .entry(action.idea_id.clone())
+                .or_default();
+            meta.record_id = Some(action.record_id.clone());
+            meta.pushed_updated_at = Some(action.version);
+        }
+        self.save();
+        let sent = self
+            .feishu_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(FeishuCommand::Execute(actions, conflicts)).is_ok());
+        if !sent {
+            self.feishu_syncing = false;
+            self.feishu_status = FeishuStatus::Failed("同步线程未运行".into());
+        }
+    }
+
+    fn apply_exec_report(&mut self, report: feishu::ExecReport) {
+        for created in &report.created {
+            if let Some(idea) = self
+                .store
+                .state
+                .ideas
+                .iter()
+                .find(|idea| idea.id == created.idea_id)
+            {
+                let meta = self
+                    .store
+                    .state
+                    .feishu
+                    .records
+                    .entry(created.idea_id.clone())
+                    .or_default();
+                meta.record_id = Some(created.record_id.clone());
+                meta.last_modified_ms = created.last_modified_ms;
+                meta.pending = if meta.pushed_updated_at == Some(idea.updated_at) {
+                    None
+                } else {
+                    Some(PendingOp::Update)
+                };
+                meta.pushed_updated_at = None;
+            } else {
+                self.store.state.feishu.records.remove(&created.idea_id);
+                self.store.state.feishu.pending_deletes.push(PendingDelete {
+                    idea_id: created.idea_id.clone(),
+                    record_id: created.record_id.clone(),
+                });
+            }
+        }
+        for (idea_id, last_modified) in &report.updated {
+            if let Some(idea) = self
+                .store
+                .state
+                .ideas
+                .iter()
+                .find(|idea| &idea.id == idea_id)
+            {
+                let meta = self
+                    .store
+                    .state
+                    .feishu
+                    .records
+                    .entry(idea_id.clone())
+                    .or_default();
+                meta.last_modified_ms = *last_modified;
+                meta.pending = if meta.pushed_updated_at == Some(idea.updated_at) {
+                    None
+                } else {
+                    Some(PendingOp::Update)
+                };
+                meta.pushed_updated_at = None;
+            }
+        }
+        for idea_id in &report.deleted {
+            self.store.state.feishu.records.remove(idea_id);
+            self.store
+                .state
+                .feishu
+                .pending_deletes
+                .retain(|pending| &pending.idea_id != idea_id);
+        }
+        self.save();
+    }
+
+    fn on_sync_failure(&mut self, err: ApiError) {
+        self.feishu_syncing = false;
+        let message = feishu::redact(&err.message);
+        match err.kind {
+            FeishuErrorKind::Auth => {
+                self.feishu_retry_at = None;
+                self.feishu_status = FeishuStatus::NeedsAuth;
+                self.set_status("飞书授权过期：按 b 重新授权");
+            }
+            FeishuErrorKind::Network => {
+                self.feishu_status = FeishuStatus::Offline;
+                self.set_status(format!("飞书离线：{message}"));
+                self.feishu_retry_at = Some(self.now() + Duration::seconds(60));
+            }
+            _ => {
+                self.feishu_retry_at = None;
+                self.feishu_status = FeishuStatus::Failed(message.clone());
+                self.set_status(message);
+            }
+        }
+    }
+
+    fn open_feishu(&mut self) {
+        let config = FeishuConfig::load(&self.data_dir).unwrap_or_default();
+        if !config.configured() {
+            self.feishu_status = FeishuStatus::NotConfigured;
+            self.modals
+                .retain(|modal| !matches!(modal, Modal::Feishu(_)));
+            self.modals.push(Modal::Feishu(FeishuModal::NotConfigured));
+            return;
+        }
+        self.feishu_status = FeishuStatus::NeedsAuth;
+        self.modals
+            .retain(|modal| !matches!(modal, Modal::Feishu(_)));
+        self.modals.push(Modal::Feishu(FeishuModal::Authorizing {
+            url: String::new(),
+            code: "正在请求飞书授权…".into(),
+            expires_in: 0,
+        }));
+        let sent = self
+            .feishu_tx
+            .as_ref()
+            .is_some_and(|tx| tx.send(FeishuCommand::BeginAuth).is_ok());
+        if !sent {
+            self.modals
+                .retain(|modal| !matches!(modal, Modal::Feishu(_)));
+            self.modals.push(Modal::Feishu(FeishuModal::Error(
+                "飞书同步线程未运行".into(),
+            )));
+        }
+    }
+
     pub fn update(&mut self, msg: Msg) {
         match msg {
             Msg::Tick => {
                 self.poll_refresh();
+                self.poll_feishu();
                 let ready = self.evaluate_notify(true);
                 let current = self.current_claimable_ids();
                 let new_count = current.difference(&self.last_claimable).count();
@@ -982,10 +1449,20 @@ impl App {
                 if self.tab == Tab::Assets {
                     self.rescan_assets();
                     self.toast(format!("资产库已重新扫描：{} 个单元", self.assets.len()));
+                } else if self.tab == Tab::Ideas {
+                    if matches!(self.feishu_status, FeishuStatus::NotConfigured) {
+                        self.open_feishu();
+                    } else if self.feishu_syncing {
+                        self.set_status("飞书同步已在进行中");
+                    } else {
+                        self.request_sync();
+                        self.toast("正在同步飞书...");
+                    }
                 } else {
                     self.manual_refresh();
                 }
             }
+            KeyCode::Char('b') => self.open_feishu(),
             _ => {}
         }
     }
@@ -1041,6 +1518,53 @@ impl App {
                     Some(Modal::IdeaLink(form))
                 }
                 _ => Some(Modal::IdeaLink(form)),
+            },
+            Modal::Feishu(modal) => match modal {
+                FeishuModal::NotConfigured => match key.code {
+                    KeyCode::Esc => None,
+                    KeyCode::Enter | KeyCode::Char('b') => {
+                        self.open_feishu();
+                        None
+                    }
+                    _ => Some(Modal::Feishu(FeishuModal::NotConfigured)),
+                },
+                FeishuModal::Authorizing {
+                    url,
+                    code,
+                    expires_in,
+                } => match key.code {
+                    KeyCode::Esc => {
+                        if let Some(tx) = &self.feishu_tx {
+                            let _ = tx.send(FeishuCommand::CancelAuth);
+                        }
+                        None
+                    }
+                    KeyCode::Char('o') => {
+                        if !url.is_empty()
+                            && let Err(err) = open_url(&url)
+                        {
+                            self.set_status(format!("打开授权链接失败: {err}"));
+                        }
+                        Some(Modal::Feishu(FeishuModal::Authorizing {
+                            url,
+                            code,
+                            expires_in,
+                        }))
+                    }
+                    _ => Some(Modal::Feishu(FeishuModal::Authorizing {
+                        url,
+                        code,
+                        expires_in,
+                    })),
+                },
+                FeishuModal::Error(message) => match key.code {
+                    KeyCode::Esc => None,
+                    KeyCode::Enter | KeyCode::Char('b') => {
+                        self.open_feishu();
+                        None
+                    }
+                    _ => Some(Modal::Feishu(FeishuModal::Error(message))),
+                },
             },
             Modal::Offer(mut form) => match key.code {
                 KeyCode::Esc => None,
@@ -1174,7 +1698,7 @@ impl App {
 
     fn submit_idea(&mut self, form: &IdeaForm) -> Result<(), String> {
         let now = self.now();
-        match &form.id {
+        let (idea_id, op) = match &form.id {
             Some(id) => {
                 let idea = self
                     .store
@@ -1185,21 +1709,26 @@ impl App {
                     .ok_or("找不到灵感")?;
                 form.apply_to(idea, now)?;
                 self.toast("灵感已更新");
+                (id.clone(), PendingOp::Update)
             }
             None => {
                 let id = self.next_id("idea");
-                let mut idea = Idea::new(id, String::new(), now);
+                let mut idea = Idea::new(id.clone(), String::new(), now);
                 form.apply_to(&mut idea, now)?;
                 self.store.state.ideas.push(idea);
                 self.toast("灵感已记录");
+                (id, PendingOp::Create)
             }
-        }
+        };
+        self.store.state.feishu.mark_pending(&idea_id, op);
         self.clamp_selection();
         self.save();
+        self.request_sync();
         Ok(())
     }
 
     fn apply_delete(&mut self, target: DeleteTarget) {
+        let mut sync_needed = false;
         match target {
             DeleteTarget::Offer(id) => {
                 self.store.remove_offer(&id);
@@ -1208,6 +1737,7 @@ impl App {
                 self.toast("条目已删除，历史流水保留");
             }
             DeleteTarget::Idea(id) => {
+                sync_needed = self.store.state.feishu.queue_delete(&id);
                 self.store.state.ideas.retain(|idea| idea.id != id);
                 if self
                     .store
@@ -1223,6 +1753,9 @@ impl App {
         }
         self.clamp_selection();
         self.save();
+        if sync_needed {
+            self.request_sync();
+        }
     }
 
     fn set_tab(&mut self, tab: Tab) {
@@ -1585,6 +2118,7 @@ impl App {
 
     fn apply_idea_link(&mut self, form: &IdeaLinkForm) {
         let now = self.now();
+        let mut touched = false;
         if let Some(idea) = self
             .store
             .state
@@ -1599,7 +2133,15 @@ impl App {
                 Some(value.to_string())
             };
             idea.updated_at = now;
+            touched = true;
+        }
+        if touched {
+            self.store
+                .state
+                .feishu
+                .mark_pending(&form.idea_id, PendingOp::Update);
             self.save();
+            self.request_sync();
             self.toast("关联变更已更新");
         }
     }
@@ -1648,9 +2190,15 @@ impl App {
             return;
         };
         idea.stage = to_id.to_string();
+        idea.stage_unconfirmed = false;
         idea.updated_at = now;
         let label = self.stage_name_of(to_id).to_string();
+        self.store
+            .state
+            .feishu
+            .mark_pending(idea_id, PendingOp::Update);
         self.save();
+        self.request_sync();
         self.toast(format!("阶段已切换为 {label}"));
     }
 
@@ -1662,11 +2210,18 @@ impl App {
             return;
         };
         let now = self.now();
+        let mut changed = false;
+        let mut shelved = false;
         if let Some(idea) = self.store.state.ideas.iter_mut().find(|idea| idea.id == id) {
             idea.shelved = !idea.shelved;
             idea.updated_at = now;
-            let shelved = idea.shelved;
+            shelved = idea.shelved;
+            changed = true;
+        }
+        if changed {
+            self.store.state.feishu.mark_pending(&id, PendingOp::Update);
             self.save();
+            self.request_sync();
             self.toast(if shelved {
                 "已搁置"
             } else {
@@ -1822,7 +2377,9 @@ impl App {
         let id = self.next_id("idea");
         let idea = Idea::new(id.clone(), title.to_string(), self.now());
         self.store.state.ideas.push(idea);
+        self.store.state.feishu.mark_pending(&id, PendingOp::Create);
         self.save();
+        self.request_sync();
         id
     }
 
@@ -1893,6 +2450,7 @@ mod tests {
     use crate::domain::{FixedClock, Readiness};
     use crate::store::State;
     use chrono::{TimeZone, Utc};
+    use std::sync::mpsc::channel;
 
     fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Utc> {
         cn_tz()
@@ -2303,5 +2861,253 @@ mod tests {
         let state = State::default();
         assert_eq!(state.schema_version, 1);
         assert!(state.offers.is_empty());
+        assert_eq!(state.feishu.pending_count(), 0);
+    }
+
+    fn install_feishu(app: &mut App) -> (Sender<FeishuEvent>, Receiver<FeishuCommand>) {
+        let (cmd_tx, cmd_rx) = channel();
+        let (event_tx, event_rx) = channel();
+        app.feishu_tx = Some(cmd_tx);
+        app.feishu_rx = Some(event_rx);
+        app.feishu_status = FeishuStatus::Synced;
+        app.feishu_syncing = false;
+        (event_tx, cmd_rx)
+    }
+
+    fn clear_pending(app: &mut App, id: &str) {
+        if let Some(remote) = app.store.state.feishu.records.get_mut(id) {
+            remote.pending = None;
+            remote.pushed_updated_at = None;
+        }
+        app.feishu_syncing = false;
+        app.feishu_status = FeishuStatus::Synced;
+    }
+
+    #[test]
+    fn all_idea_writes_mark_pending_and_request_sync() {
+        let (mut app, _) = app();
+        let (_events, commands) = install_feishu(&mut app);
+        let id = app.add_idea("灵感");
+        assert_eq!(app.store.state.feishu.pending_count(), 1);
+        assert!(matches!(
+            app.store.state.feishu.records[&id].pending,
+            Some(PendingOp::Create)
+        ));
+        assert!(matches!(commands.try_recv(), Ok(FeishuCommand::Sync)));
+
+        app.store.state.feishu.set_remote(&id, "rec-1".into(), 10);
+        clear_pending(&mut app, &id);
+        let mut form = IdeaForm::from_idea(&app.store.state.ideas[0]);
+        form.content = "灵感改".into();
+        app.submit_idea(&form).unwrap();
+        assert!(matches!(
+            app.store.state.feishu.records[&id].pending,
+            Some(PendingOp::Update)
+        ));
+
+        clear_pending(&mut app, &id);
+        app.tab = Tab::Ideas;
+        app.ideas_sel = 0;
+        app.set_focus();
+        app.move_stage(1);
+        assert!(matches!(
+            app.store.state.feishu.records[&id].pending,
+            Some(PendingOp::Update)
+        ));
+        assert_eq!(
+            app.store.state.focus.as_ref().unwrap().idea_id,
+            id,
+            "阶段推进不应清掉专注"
+        );
+
+        clear_pending(&mut app, &id);
+        app.toggle_shelved();
+        assert!(matches!(
+            app.store.state.feishu.records[&id].pending,
+            Some(PendingOp::Update)
+        ));
+
+        clear_pending(&mut app, &id);
+        app.apply_idea_link(&IdeaLinkForm {
+            idea_id: id.clone(),
+            value: "add-link".into(),
+        });
+        assert!(matches!(
+            app.store.state.feishu.records[&id].pending,
+            Some(PendingOp::Update)
+        ));
+
+        clear_pending(&mut app, &id);
+        app.apply_start(&id);
+        assert!(matches!(
+            app.store.state.feishu.records[&id].pending,
+            Some(PendingOp::Update)
+        ));
+
+        app.apply_delete(DeleteTarget::Idea(id.clone()));
+        assert_eq!(app.store.state.feishu.pending_deletes.len(), 1);
+        assert_eq!(app.store.state.feishu.pending_deletes[0].record_id, "rec-1");
+    }
+
+    #[test]
+    fn exec_report_clears_pending_only_for_unmodified_versions() {
+        let (mut app, _) = app();
+        let (_events, _commands) = install_feishu(&mut app);
+        let id = app.add_idea("灵感");
+        let version = app.store.state.ideas[0].updated_at;
+        app.store
+            .state
+            .feishu
+            .records
+            .get_mut(&id)
+            .unwrap()
+            .pushed_updated_at = Some(version);
+
+        app.apply_exec_report(crate::feishu::ExecReport {
+            created: vec![crate::feishu::client::CreatedRecord {
+                idea_id: id.clone(),
+                record_id: "rec-1".into(),
+                last_modified_ms: 42,
+            }],
+            ..Default::default()
+        });
+        assert!(app.store.state.feishu.records[&id].pending.is_none());
+        assert_eq!(
+            app.store.state.feishu.records[&id].record_id.as_deref(),
+            Some("rec-1")
+        );
+
+        app.store.state.ideas[0].updated_at = version + Duration::seconds(5);
+        let meta = app.store.state.feishu.records.get_mut(&id).unwrap();
+        meta.pending = Some(PendingOp::Update);
+        meta.pushed_updated_at = Some(version);
+        app.apply_exec_report(crate::feishu::ExecReport {
+            updated: vec![(id.clone(), 43)],
+            ..Default::default()
+        });
+        assert!(
+            app.store.state.feishu.records[&id].pending == Some(PendingOp::Update),
+            "推送期间再编辑不应清掉待上传"
+        );
+    }
+
+    #[test]
+    fn remote_snapshot_imports_and_removes_ideas() {
+        let (mut app, _) = app();
+        let dir = tempfile::tempdir().unwrap();
+        app.data_dir = dir.path().to_path_buf();
+        let (_events, _commands) = install_feishu(&mut app);
+
+        let defs = crate::feishu::mapping::LOGICAL_FIELDS
+            .iter()
+            .map(|key| crate::feishu::mapping::FieldDef {
+                id: format!("fld-{key}"),
+                name: crate::feishu::mapping::default_name(key).into(),
+                is_primary: *key == crate::feishu::mapping::K_TITLE,
+            })
+            .collect::<Vec<_>>();
+        let fields = crate::feishu::mapping::resolve_fields(&defs, &Default::default()).unwrap();
+        let remote_idea = Idea::new(
+            "phone".into(),
+            "手机记的".into(),
+            Utc.with_ymd_and_hms(2026, 12, 3, 9, 0, 0).unwrap(),
+        );
+        let record = crate::feishu::mapping::RemoteRecord {
+            record_id: "rec-phone".into(),
+            fields: {
+                let mut fields =
+                    crate::feishu::mapping::to_remote_fields(&remote_idea, "捕获", &fields);
+                let local_id =
+                    crate::feishu::mapping::default_name(crate::feishu::mapping::K_LOCAL_ID);
+                fields.insert(local_id.into(), serde_json::Value::Null);
+                fields
+            },
+            created_time_ms: Some(1_700_000_000_000),
+            last_modified_ms: 1_700_000_000_000,
+        };
+        app.on_remote_snapshot(vec![record], defs.clone());
+        assert_eq!(app.store.state.ideas.len(), 1);
+        assert_eq!(app.store.state.ideas[0].id, "fs-rec-phone");
+        assert_eq!(app.store.state.ideas[0].title, "手机记的");
+
+        app.on_remote_snapshot(Vec::new(), defs);
+        assert!(app.store.state.ideas.is_empty());
+    }
+
+    #[test]
+    fn sync_failures_are_classified_and_redacted() {
+        let (mut app, _) = app();
+        install_feishu(&mut app);
+        app.handle_feishu_event(FeishuEvent::Failed(ApiError::new(
+            FeishuErrorKind::Network,
+            "timeout access_token=secret-value",
+        )));
+        assert_eq!(app.feishu_status, FeishuStatus::Offline);
+        assert!(app.feishu_retry_at.is_some());
+        assert!(!app.status.contains("secret-value"));
+
+        app.handle_feishu_event(FeishuEvent::Failed(ApiError::new(
+            FeishuErrorKind::Auth,
+            "expired",
+        )));
+        assert_eq!(app.feishu_status, FeishuStatus::NeedsAuth);
+        assert!(app.feishu_retry_at.is_none());
+    }
+
+    #[test]
+    fn feishu_keys_route_in_ideas_view() {
+        let (mut app, _) = app();
+        let dir = tempfile::tempdir().unwrap();
+        app.data_dir = dir.path().to_path_buf();
+        let (_events, commands) = install_feishu(&mut app);
+        app.tab = Tab::Ideas;
+        press(&mut app, KeyCode::Char('r'));
+        assert!(matches!(commands.try_recv(), Ok(FeishuCommand::Sync)));
+        assert!(app.toast.as_ref().unwrap().text.contains("飞书"));
+
+        app.tab = Tab::Assets;
+        press(&mut app, KeyCode::Char('r'));
+        assert!(app.toast.as_ref().unwrap().text.contains("资产库"));
+
+        press(&mut app, KeyCode::Char('b'));
+        assert!(matches!(
+            app.modals.last(),
+            Some(Modal::Feishu(FeishuModal::NotConfigured))
+        ));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.modals.is_empty());
+    }
+
+    #[test]
+    fn feishu_sync_is_single_flight_and_reports_conflicts() {
+        let (mut app, _) = app();
+        let (_events, commands) = install_feishu(&mut app);
+        app.request_sync();
+        assert!(matches!(commands.try_recv(), Ok(FeishuCommand::Sync)));
+        app.request_sync();
+        assert!(commands.try_recv().is_err(), "同步进行中不应重复启动任务");
+        assert!(app.feishu_queued);
+
+        app.handle_feishu_event(FeishuEvent::SyncDone {
+            conflicts: 2,
+            error: None,
+        });
+        assert!(!app.feishu_queued);
+        assert!(matches!(commands.try_recv(), Ok(FeishuCommand::Sync)));
+        assert!(app.toast.as_ref().unwrap().text.contains("覆盖"));
+    }
+
+    #[test]
+    fn feishu_modal_cancel_sends_cancel_command() {
+        let (mut app, _) = app();
+        let (_events, commands) = install_feishu(&mut app);
+        app.modals.push(Modal::Feishu(FeishuModal::Authorizing {
+            url: "https://example.test".into(),
+            code: "ABCD".into(),
+            expires_in: 240,
+        }));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.modals.is_empty());
+        assert!(matches!(commands.try_recv(), Ok(FeishuCommand::CancelAuth)));
     }
 }

@@ -61,8 +61,9 @@ fn render_list(app: &App, frame: &mut Frame, area: Rect) {
         .unwrap_or_default();
     let list = List::new(items)
         .block(panel(format!(
-            "灵感 ({}){}",
+            "灵感 ({}) · 飞书{}{}",
             app.store.state.ideas.len(),
+            app.feishu_badge(),
             focus
         )))
         .highlight_style(
@@ -77,7 +78,12 @@ fn render_list(app: &App, frame: &mut Frame, area: Rect) {
 fn render_detail(app: &App, frame: &mut Frame, area: Rect) {
     let Some(idea) = app.selected_idea() else {
         frame.render_widget(
-            Paragraph::new("还没有灵感。按 n 记录第一条。").block(panel("详情")),
+            Paragraph::new(format!(
+                "还没有灵感。按 n 记录第一条。\n\n{}",
+                app.feishu_detail()
+            ))
+            .block(panel("详情"))
+            .wrap(Wrap { trim: false }),
             area,
         );
         return;
@@ -144,6 +150,13 @@ fn render_detail(app: &App, frame: &mut Frame, area: Rect) {
         ),
         muted_style(),
     )));
+    lines.push(Line::from(Span::styled(app.feishu_detail(), muted_style())));
+    if idea.stage_unconfirmed {
+        lines.push(Line::from(Span::styled(
+            "阶段待确认：飞书里的阶段不在当前流程中",
+            Style::default().fg(WARN),
+        )));
+    }
     let paragraph = Paragraph::new(lines)
         .block(panel("详情"))
         .wrap(Wrap { trim: false });

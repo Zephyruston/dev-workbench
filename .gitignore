@@ -1,3 +1,12 @@
 /target
 /.agents/
 /.codebuddy/
+
+# local credentials and runtime state
+feishu.toml
+feishu-auth.json
+state.json
+state.json.bak.*
+
+# screenshots may contain account data
+clip_*.png

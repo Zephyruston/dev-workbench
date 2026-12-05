@@ -12,7 +12,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 
 use crate::app::{
-    App, IdeaLinkForm, KEYMAP, Modal, OfferForm, StageMoveConfirm, StartConfirm, Tab,
+    App, FeishuModal, IdeaLinkForm, KEYMAP, Modal, OfferForm, StageMoveConfirm, StartConfirm, Tab,
 };
 use crate::domain::offer::cn_tz;
 use crate::ui::widgets::{ACCENT, BAD, WARN, centered, dialog, muted_style, panel, short};
@@ -153,6 +153,7 @@ fn render_modal(app: &App, modal: &Modal, frame: &mut Frame, area: Rect) {
         Modal::ConfirmStage(confirm) => render_stage_confirm(confirm, frame, area),
         Modal::ConfirmStart(confirm) => render_start_confirm(confirm, frame, area),
         Modal::IdeaLink(form) => render_idea_link(form, frame, area),
+        Modal::Feishu(modal) => render_feishu(app, modal, frame, area),
     }
 }
 
@@ -428,6 +429,84 @@ fn render_start_confirm(confirm: &StartConfirm, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
+fn render_feishu(app: &App, modal: &FeishuModal, frame: &mut Frame, area: Rect) {
+    let rect = dialog(area, 78, 66);
+    let (title, color, lines) = match modal {
+        FeishuModal::NotConfigured => {
+            let path = crate::feishu::FeishuConfig::path(&app.data_dir);
+            (
+                "飞书连接",
+                WARN,
+                vec![
+                    Line::from("还没有配置飞书应用。"),
+                    Line::from(""),
+                    Line::from(Span::styled("1. 在飞书开放平台创建自建应用", muted_style())),
+                    Line::from(Span::styled(
+                        "2. 开通 offline_access 与 base:app/table/field/record 读写权限",
+                        muted_style(),
+                    )),
+                    Line::from(Span::styled(
+                        format!("3. 把 app_id / app_secret 写入 {}", path.display()),
+                        muted_style(),
+                    )),
+                    Line::from(""),
+                    Line::from("配置后按 Enter 重新发起授权，Esc 关闭。"),
+                ],
+            )
+        }
+        FeishuModal::Authorizing {
+            url,
+            code,
+            expires_in,
+        } => (
+            "飞书授权",
+            ACCENT,
+            vec![
+                Line::from("请在浏览器完成飞书授权："),
+                Line::from(""),
+                Line::from(Span::styled(
+                    if url.is_empty() {
+                        "正在请求授权链接…"
+                    } else {
+                        url
+                    },
+                    Style::default().fg(Color::White),
+                )),
+                Line::from(""),
+                Line::from(vec![
+                    Span::styled("用户码 ", muted_style()),
+                    Span::styled(
+                        code.clone(),
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+                Line::from(Span::styled(
+                    format!("链接约 {expires_in} 秒内有效"),
+                    muted_style(),
+                )),
+                Line::from(""),
+                Line::from(Span::styled("o 打开链接 · Esc 取消", muted_style())),
+            ],
+        ),
+        FeishuModal::Error(message) => (
+            "飞书连接失败",
+            BAD,
+            vec![
+                Line::from(Span::styled(message.clone(), Style::default().fg(BAD))),
+                Line::from(""),
+                Line::from("Enter / b 重试，Esc 关闭。"),
+            ],
+        ),
+    };
+    frame.render_widget(Clear, rect);
+    let block = modal_block(title, color);
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,7 +516,6 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use std::sync::Arc;
-
     const DOC: &str = include_str!("../../docs/keymap.md");
 
     fn app() -> App {
@@ -622,6 +700,58 @@ mod tests {
             assert!(rendered.contains("未找到可复制资产"));
             assert!(rendered.contains("重新扫描"));
         }
+    }
+
+    #[test]
+    fn ideas_show_feishu_status_at_three_widths() {
+        let mut app = app();
+        app.tab = crate::app::Tab::Ideas;
+        app.feishu_status = crate::app::FeishuStatus::Synced;
+        app.store.state.feishu.last_sync_at =
+            Some(Utc.with_ymd_and_hms(2026, 12, 2, 3, 32, 0).unwrap());
+        app.add_idea("等飞书");
+        for width in [80, 100, 120] {
+            let rendered = text(&app, width, 30);
+            assert!(rendered.contains("飞书"), "missing feishu at {width}");
+            assert!(rendered.contains("已同步"), "missing sync at {width}");
+        }
+        app.feishu_status = crate::app::FeishuStatus::Offline;
+        let rendered = text(&app, 100, 30);
+        assert!(rendered.contains("离线"));
+        assert!(rendered.contains("待传1"));
+    }
+
+    #[test]
+    fn feishu_modals_render_guidance() {
+        let mut app = app();
+        app.data_dir = std::path::PathBuf::from("/tmp/dev-workbench-feishu-doc");
+        app.modals.push(crate::app::Modal::Feishu(
+            crate::app::FeishuModal::NotConfigured,
+        ));
+        let rendered = text(&app, 110, 35);
+        assert!(rendered.contains("飞书"));
+        assert!(rendered.contains("offline_access"));
+        assert!(rendered.contains("feishu.toml"));
+
+        app.modals.clear();
+        app.modals.push(crate::app::Modal::Feishu(
+            crate::app::FeishuModal::Authorizing {
+                url: "https://example.test/device".into(),
+                code: "ABCD-EFGH".into(),
+                expires_in: 240,
+            },
+        ));
+        let rendered = text(&app, 110, 35);
+        assert!(rendered.contains("用户码"));
+        assert!(rendered.contains("ABCD-EFGH"));
+
+        app.modals.clear();
+        app.modals
+            .push(crate::app::Modal::Feishu(crate::app::FeishuModal::Error(
+                "授权失败".into(),
+            )));
+        let rendered = text(&app, 100, 30);
+        assert!(rendered.contains("授权失败"));
     }
 
     #[test]

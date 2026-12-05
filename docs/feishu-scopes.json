@@ -1,0 +1,20 @@
+{
+  "scopes": {
+    "tenant": [],
+    "user": [
+      "offline_access",
+      "bitable:app",
+      "base:app:create",
+      "base:app:read",
+      "base:table:create",
+      "base:table:read",
+      "base:field:create",
+      "base:field:read",
+      "base:field:update",
+      "base:record:create",
+      "base:record:read",
+      "base:record:update",
+      "base:record:delete"
+    ]
+  }
+}

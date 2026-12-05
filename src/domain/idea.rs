@@ -31,6 +31,9 @@ pub struct Idea {
     pub link: Option<String>,
     #[serde(default)]
     pub shelved: bool,
+    /// 从飞书读到的阶段无法匹配本地流程时置为 true，提示用户确认。
+    #[serde(default)]
+    pub stage_unconfirmed: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -49,6 +52,7 @@ impl Idea {
             stage: STAGE_CAPTURE.to_string(),
             link: None,
             shelved: false,
+            stage_unconfirmed: false,
             created_at: now,
             updated_at: now,
         }
@@ -97,5 +101,18 @@ mod tests {
         let mut idea = Idea::new("i1".into(), "x".into(), now);
         idea.stage = STAGE_PLAN.to_string();
         assert!(!idea.is_waiting());
+    }
+
+    #[test]
+    fn old_json_defaults_stage_unconfirmed() {
+        let raw = r#"{
+            "id": "i1",
+            "title": "旧灵感",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+        }"#;
+        let idea: Idea = serde_json::from_str(raw).unwrap();
+        assert!(!idea.stage_unconfirmed);
+        assert_eq!(idea.stage, STAGE_CAPTURE);
     }
 }
