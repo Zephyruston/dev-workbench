@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::assets::{self, AssetKind, AssetUnit, CopyReport};
 use crate::domain::offer::cn_tz;
 use crate::domain::workflow::{default_stages, load_override, stage_index, stage_name};
 use crate::domain::{
@@ -42,10 +43,17 @@ pub enum Tab {
     Credits,
     Ideas,
     Workflow,
+    Assets,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 4] = [Tab::Today, Tab::Credits, Tab::Ideas, Tab::Workflow];
+    pub const ALL: [Tab; 5] = [
+        Tab::Today,
+        Tab::Credits,
+        Tab::Ideas,
+        Tab::Workflow,
+        Tab::Assets,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -53,6 +61,7 @@ impl Tab {
             Tab::Credits => "羊毛",
             Tab::Ideas => "灵感",
             Tab::Workflow => "流程",
+            Tab::Assets => "装备",
         }
     }
 
@@ -61,16 +70,18 @@ impl Tab {
             Tab::Today => Tab::Credits,
             Tab::Credits => Tab::Ideas,
             Tab::Ideas => Tab::Workflow,
-            Tab::Workflow => Tab::Today,
+            Tab::Workflow => Tab::Assets,
+            Tab::Assets => Tab::Today,
         }
     }
 
     pub fn prev(self) -> Tab {
         match self {
-            Tab::Today => Tab::Workflow,
+            Tab::Today => Tab::Assets,
             Tab::Credits => Tab::Today,
             Tab::Ideas => Tab::Credits,
             Tab::Workflow => Tab::Ideas,
+            Tab::Assets => Tab::Workflow,
         }
     }
 }
@@ -112,11 +123,12 @@ pub enum Msg {
 }
 
 pub const KEYMAP: &[(&str, &str)] = &[
-    ("1-4", "切换今日/羊毛/灵感/流程"),
+    ("1-5", "切换今日/羊毛/灵感/流程/装备"),
     ("Tab", "下一个视图"),
     ("j / k", "上下移动"),
     ("h / l", "流程阶段左右移动"),
-    ("Space", "领取选中项"),
+    ("Space", "领取选中项 / 选择资产"),
+    ("c", "复制选中资产（装备视图）"),
     ("Enter", "直接开工（灵感视图）"),
     ("L", "关联变更（灵感视图）"),
     ("u", "撤销最近一次领取"),
@@ -128,7 +140,7 @@ pub const KEYMAP: &[(&str, &str)] = &[
     ("p / P", "阶段前进 / 回退"),
     ("x", "搁置 / 取消搁置"),
     ("f", "切换羊毛过滤"),
-    ("r", "立即刷新资讯"),
+    ("r", "刷新资讯 / 重新扫描资产"),
     ("?", "帮助"),
     ("q", "退出"),
 ];
@@ -692,6 +704,13 @@ pub struct App {
     pub credits_sel: usize,
     pub ideas_sel: usize,
     pub workflow_sel: usize,
+    pub asset_store: PathBuf,
+    pub project_dir: PathBuf,
+    pub assets: Vec<AssetUnit>,
+    pub asset_sel: usize,
+    pub selected_agentmd: Option<String>,
+    pub selected_skills: BTreeSet<String>,
+    pub asset_report: Option<CopyReport>,
     pub filter: OfferFilter,
     pub modals: Vec<Modal>,
     pub toast: Option<Toast>,
@@ -730,6 +749,13 @@ impl App {
             credits_sel: 0,
             ideas_sel: 0,
             workflow_sel: 0,
+            asset_store: assets::default_store(),
+            project_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            assets: Vec::new(),
+            asset_sel: 0,
+            selected_agentmd: None,
+            selected_skills: BTreeSet::new(),
+            asset_report: None,
             filter: OfferFilter::All,
             modals: Vec::new(),
             toast: None,
@@ -745,6 +771,7 @@ impl App {
             app.migrate_seed_history();
         }
         app.refresh_offers();
+        app.rescan_assets();
         app.sync_claimable_baseline();
         app.evaluate_notify(false);
         app.refresh_rx = Some(feed::spawn_refresh());
@@ -767,6 +794,13 @@ impl App {
             credits_sel: 0,
             ideas_sel: 0,
             workflow_sel: 0,
+            asset_store: PathBuf::from("/tmp/dev-workbench-test/agentctl"),
+            project_dir: PathBuf::from("/tmp/dev-workbench-test/project"),
+            assets: Vec::new(),
+            asset_sel: 0,
+            selected_agentmd: None,
+            selected_skills: BTreeSet::new(),
+            asset_report: None,
             filter: OfferFilter::All,
             modals: Vec::new(),
             toast: None,
@@ -909,6 +943,7 @@ impl App {
             KeyCode::Char('2') => self.set_tab(Tab::Credits),
             KeyCode::Char('3') => self.set_tab(Tab::Ideas),
             KeyCode::Char('4') => self.set_tab(Tab::Workflow),
+            KeyCode::Char('5') => self.set_tab(Tab::Assets),
             KeyCode::Tab => self.set_tab(self.tab.next()),
             KeyCode::BackTab => self.set_tab(self.tab.prev()),
             KeyCode::Esc => self.status.clear(),
@@ -916,7 +951,18 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
             KeyCode::Right | KeyCode::Char('l') => self.move_horizontal(1),
             KeyCode::Left | KeyCode::Char('h') => self.move_horizontal(-1),
-            KeyCode::Char(' ') => self.claim_selected(),
+            KeyCode::Char(' ') => {
+                if self.tab == Tab::Assets {
+                    self.toggle_asset_selection();
+                } else {
+                    self.claim_selected();
+                }
+            }
+            KeyCode::Char('c') => {
+                if self.tab == Tab::Assets {
+                    self.copy_assets();
+                }
+            }
             KeyCode::Enter => self.request_start(),
             KeyCode::Char('u') => self.unclaim_selected(),
             KeyCode::Char('o') => self.open_selected_link(),
@@ -932,7 +978,14 @@ impl App {
                 self.filter = self.filter.next();
                 self.credits_sel = 0;
             }
-            KeyCode::Char('r') => self.manual_refresh(),
+            KeyCode::Char('r') => {
+                if self.tab == Tab::Assets {
+                    self.rescan_assets();
+                    self.toast(format!("资产库已重新扫描：{} 个单元", self.assets.len()));
+                } else {
+                    self.manual_refresh();
+                }
+            }
             _ => {}
         }
     }
@@ -1174,7 +1227,77 @@ impl App {
 
     fn set_tab(&mut self, tab: Tab) {
         self.tab = tab;
+        if tab == Tab::Assets {
+            self.rescan_assets();
+        }
         self.clamp_selection();
+    }
+
+    pub fn rescan_assets(&mut self) {
+        self.assets = assets::scan_store(&self.asset_store);
+        let agent_names: BTreeSet<&str> = self
+            .assets
+            .iter()
+            .filter(|unit| unit.kind == AssetKind::AgentMd)
+            .map(|unit| unit.name.as_str())
+            .collect();
+        let skill_names: BTreeSet<&str> = self
+            .assets
+            .iter()
+            .filter(|unit| unit.kind == AssetKind::Skill)
+            .map(|unit| unit.name.as_str())
+            .collect();
+        if let Some(name) = self.selected_agentmd.as_deref()
+            && !agent_names.contains(name)
+        {
+            self.selected_agentmd = None;
+        }
+        self.selected_skills
+            .retain(|name| skill_names.contains(name.as_str()));
+        self.asset_sel = clamp_index(self.asset_sel, self.assets.len());
+    }
+
+    pub fn selected_asset(&self) -> Option<&AssetUnit> {
+        self.assets.get(self.asset_sel)
+    }
+
+    pub fn toggle_asset_selection(&mut self) {
+        let Some((kind, name)) = self
+            .assets
+            .get(self.asset_sel)
+            .map(|unit| (unit.kind, unit.name.clone()))
+        else {
+            return;
+        };
+        match kind {
+            AssetKind::AgentMd => {
+                if self.selected_agentmd.as_deref() == Some(name.as_str()) {
+                    self.selected_agentmd = None;
+                } else {
+                    self.selected_agentmd = Some(name);
+                }
+            }
+            AssetKind::Skill => {
+                if !self.selected_skills.remove(&name) {
+                    self.selected_skills.insert(name);
+                }
+            }
+        }
+    }
+
+    pub fn copy_assets(&mut self) {
+        if self.selected_agentmd.is_none() && self.selected_skills.is_empty() {
+            self.set_status("先选择要复制的资产");
+            return;
+        }
+        let report = assets::copy_selected(
+            &self.project_dir,
+            &self.assets,
+            self.selected_agentmd.as_deref(),
+            &self.selected_skills,
+        );
+        self.toast(report.summary());
+        self.asset_report = Some(report);
     }
 
     fn list_len(&self) -> usize {
@@ -1183,6 +1306,7 @@ impl App {
             Tab::Credits => self.filtered_offers().len(),
             Tab::Ideas => self.store.state.ideas.len(),
             Tab::Workflow => self.workflow.len(),
+            Tab::Assets => self.assets.len(),
         }
     }
 
@@ -1193,6 +1317,7 @@ impl App {
             Tab::Credits => self.credits_sel = clamp_index(self.credits_sel, len),
             Tab::Ideas => self.ideas_sel = clamp_index(self.ideas_sel, len),
             Tab::Workflow => self.workflow_sel = clamp_index(self.workflow_sel, len),
+            Tab::Assets => self.asset_sel = clamp_index(self.asset_sel, len),
         }
     }
 
@@ -1206,6 +1331,7 @@ impl App {
             Tab::Credits => &mut self.credits_sel,
             Tab::Ideas => &mut self.ideas_sel,
             Tab::Workflow => &mut self.workflow_sel,
+            Tab::Assets => &mut self.asset_sel,
         };
         *current = ((*current as isize + delta).rem_euclid(len as isize)) as usize;
     }
@@ -1338,6 +1464,7 @@ impl App {
             Tab::Ideas => self.modals.push(Modal::Idea(IdeaForm::new())),
             Tab::Today => self.modals.push(Modal::Idea(IdeaForm::new())),
             Tab::Workflow => self.set_status("流程定义由 workflow.toml 管理"),
+            Tab::Assets => {}
         }
     }
 
@@ -1355,7 +1482,7 @@ impl App {
                     self.modals.push(Modal::Idea(form));
                 }
             }
-            Tab::Workflow => {}
+            Tab::Workflow | Tab::Assets => {}
         }
     }
 
@@ -1373,7 +1500,7 @@ impl App {
                         .push(Modal::ConfirmDelete(DeleteTarget::Idea(idea.id.clone())));
                 }
             }
-            Tab::Workflow => {}
+            Tab::Workflow | Tab::Assets => {}
         }
     }
 
@@ -1793,8 +1920,96 @@ mod tests {
         assert_eq!(app.tab, Tab::Ideas);
         press(&mut app, KeyCode::Char('4'));
         assert_eq!(app.tab, Tab::Workflow);
+        press(&mut app, KeyCode::Char('5'));
+        assert_eq!(app.tab, Tab::Assets);
         press(&mut app, KeyCode::Tab);
         assert_eq!(app.tab, Tab::Today);
+        press(&mut app, KeyCode::BackTab);
+        assert_eq!(app.tab, Tab::Assets);
+    }
+
+    #[test]
+    fn asset_selection_is_single_for_agentmd_and_multi_for_skills() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("agentctl");
+        std::fs::create_dir_all(store.join("agentmd")).unwrap();
+        std::fs::write(store.join("agentmd/a.md"), "a").unwrap();
+        std::fs::write(store.join("agentmd/b.md"), "b").unwrap();
+        for name in ["one", "two"] {
+            std::fs::create_dir_all(store.join("skills").join(name)).unwrap();
+            std::fs::write(
+                store.join("skills").join(name).join("SKILL.md"),
+                "---\n---\n",
+            )
+            .unwrap();
+        }
+
+        let (mut app, _) = app();
+        app.asset_store = store;
+        app.rescan_assets();
+        app.tab = Tab::Assets;
+        assert_eq!(app.assets.len(), 4);
+
+        app.asset_sel = 0;
+        app.toggle_asset_selection();
+        assert_eq!(app.selected_agentmd.as_deref(), Some("a"));
+        app.asset_sel = 1;
+        app.toggle_asset_selection();
+        assert_eq!(app.selected_agentmd.as_deref(), Some("b"));
+
+        app.asset_sel = 2;
+        app.toggle_asset_selection();
+        app.asset_sel = 3;
+        app.toggle_asset_selection();
+        assert_eq!(app.selected_skills.len(), 2);
+        app.asset_sel = 2;
+        app.toggle_asset_selection();
+        assert_eq!(app.selected_skills.len(), 1);
+    }
+
+    #[test]
+    fn rescan_drops_vanished_selection_and_keeps_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("agentctl");
+        std::fs::create_dir_all(store.join("agentmd")).unwrap();
+        std::fs::write(store.join("agentmd/a.md"), "a").unwrap();
+        std::fs::create_dir_all(store.join("skills/one")).unwrap();
+        std::fs::write(store.join("skills/one/SKILL.md"), "---\n---\n").unwrap();
+
+        let (mut app, _) = app();
+        app.asset_store = store.clone();
+        app.rescan_assets();
+        app.tab = Tab::Assets;
+        app.asset_sel = 0;
+        app.toggle_asset_selection();
+        app.asset_sel = 1;
+        app.toggle_asset_selection();
+        assert_eq!(app.selected_agentmd.as_deref(), Some("a"));
+        assert_eq!(app.selected_skills.len(), 1);
+
+        std::fs::remove_dir_all(store.join("skills/one")).unwrap();
+        app.rescan_assets();
+
+        assert_eq!(app.selected_agentmd.as_deref(), Some("a"));
+        assert!(app.selected_skills.is_empty());
+        assert_eq!(app.asset_sel, 0);
+    }
+
+    #[test]
+    fn copy_without_selection_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let (mut app, _) = app();
+        app.project_dir = project.clone();
+        app.tab = Tab::Assets;
+        app.copy_assets();
+
+        assert!(app.status.contains("先选择"));
+        assert!(app.asset_report.is_none());
+        assert!(!project.join("AGENTS.md").exists());
+        assert!(!project.join(".agents").exists());
     }
 
     #[test]

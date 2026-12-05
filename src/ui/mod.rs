@@ -1,3 +1,4 @@
+pub mod assets;
 pub mod credits;
 pub mod ideas;
 pub mod today;
@@ -39,6 +40,7 @@ pub fn render(app: &App, frame: &mut Frame) {
         Tab::Credits => credits::render(app, frame, rows[1]),
         Tab::Ideas => ideas::render(app, frame, rows[1]),
         Tab::Workflow => workflow::render(app, frame, rows[1]),
+        Tab::Assets => assets::render(app, frame, rows[1]),
     }
     render_footer(app, frame, rows[2]);
     if let Some(modal) = app.modals.last() {
@@ -86,7 +88,11 @@ fn render_header(app: &App, frame: &mut Frame, area: Rect) {
 }
 
 fn render_footer(app: &App, frame: &mut Frame, area: Rect) {
-    let hints = "1-4 切换 · j/k 移动 · space 领取 · n 新建 · e/d 编辑/删除 · ? 帮助 · q 退出";
+    let hints = if app.tab == Tab::Assets {
+        "1-5 切换 · j/k 移动 · space 选择 · c 复制 · r 重扫 · ? 帮助 · q 退出"
+    } else {
+        "1-5 切换 · j/k 移动 · space 领取 · n 新建 · e/d 编辑/删除 · ? 帮助 · q 退出"
+    };
     let line1 = Rect {
         x: area.x,
         y: area.y,
@@ -469,6 +475,7 @@ mod tests {
                 crate::app::Tab::Credits,
                 crate::app::Tab::Ideas,
                 crate::app::Tab::Workflow,
+                crate::app::Tab::Assets,
             ] {
                 app.tab = tab;
                 let rendered = text(&app, width, 30);
@@ -557,6 +564,64 @@ mod tests {
         let rendered = text(&app, 110, 35);
         assert!(rendered.contains("快捷键"));
         assert!(rendered.contains("领取"));
+    }
+
+    #[test]
+    fn assets_view_shows_groups_selection_and_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("agentctl");
+        std::fs::create_dir_all(store.join("agentmd")).unwrap();
+        std::fs::write(store.join("agentmd/zcode.md"), "1. 与用户中文对话\n").unwrap();
+        std::fs::create_dir_all(store.join("skills/explore-gate")).unwrap();
+        std::fs::write(
+            store.join("skills/explore-gate/SKILL.md"),
+            "---\nname: explore-gate\ndescription: 探索闸门\n---\n",
+        )
+        .unwrap();
+
+        let mut app = app();
+        app.asset_store = store;
+        app.project_dir = std::path::PathBuf::from("/p");
+        app.rescan_assets();
+        app.tab = crate::app::Tab::Assets;
+        app.asset_sel = 0;
+        app.toggle_asset_selection();
+        let agent_rendered = text(&app, 100, 30);
+        assert!(agent_rendered.contains("AGENTS.md"));
+
+        app.asset_sel = 1;
+        app.toggle_asset_selection();
+
+        for width in [80, 100, 120] {
+            let rendered = text(&app, width, 30);
+            for needle in [
+                "装备",
+                "AGENT.md",
+                "Skills",
+                "zcode",
+                "explore-gate",
+                "已选2",
+                "(o)",
+                "[x]",
+            ] {
+                assert!(rendered.contains(needle), "missing {needle} at {width}");
+            }
+        }
+        let rendered = text(&app, 100, 30);
+        assert!(rendered.contains(".agents/skills/explore-gate"));
+    }
+
+    #[test]
+    fn assets_view_shows_empty_state() {
+        let missing = tempfile::tempdir().unwrap();
+        let mut app = app();
+        app.asset_store = missing.path().join("missing");
+        app.tab = crate::app::Tab::Assets;
+        for width in [80, 100, 120] {
+            let rendered = text(&app, width, 30);
+            assert!(rendered.contains("未找到可复制资产"));
+            assert!(rendered.contains("重新扫描"));
+        }
     }
 
     #[test]

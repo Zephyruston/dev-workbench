@@ -1,4 +1,5 @@
 pub mod app;
+pub mod assets;
 pub mod domain;
 pub mod feed;
 pub mod store;
