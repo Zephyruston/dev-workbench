@@ -1,0 +1,344 @@
+{
+  "fetched_at": "2026-12-02",
+  "offers": [
+    {
+      "id": "doubao",
+      "provider": "豆包",
+      "name": "豆包电脑版每日签到",
+      "amount": 200,
+      "unit": "额度",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 30
+      },
+      "link": "https://lf3-cdn-tos.draftstatic.com/obj/ies-hotsoon-draft/incentive-campaign-rules/f7f2c423-c770-44e7-9be4-bd67a28f074e.html",
+      "source_date": "2026-11-14",
+      "notes": "周一翻倍；累计 500/2000/5000 时分别加送 200/500/1300。仅电脑端。"
+    },
+    {
+      "id": "codearts-contest",
+      "provider": "华为云",
+      "name": "码道 Skill 创新赛每日签到",
+      "amount": 1000,
+      "unit": "积分",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "absolute",
+        "at": "2026-12-26T15:59:59Z"
+      },
+      "campaign_end": "2026-12-05T15:59:00Z",
+      "link": "https://support.huaweicloud.com/offers-codeartsagent/codeartsagent_offers_0008.html",
+      "source_date": "2026-11-16",
+      "notes": "需完成赛事报名；积分仅用于码道内置模型。"
+    },
+    {
+      "id": "codearts",
+      "provider": "华为云",
+      "name": "码道免费版每日签到",
+      "amount": 100,
+      "unit": "积分",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "same_cycle"
+      },
+      "campaign_end": "2026-12-31T15:59:00Z",
+      "link": "https://support.huaweicloud.com/offers-codeartsagent/codeartsagent_offers_0004.html",
+      "source_date": "2026-11-15",
+      "notes": "当日领取当日有效；积分仅用于码道内置模型。"
+    },
+    {
+      "id": "meoo",
+      "provider": "秒悟",
+      "name": "秒悟每日首次登录",
+      "amount": 2000,
+      "unit": "积分",
+      "claim_kind": "login",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 7
+      },
+      "link": "https://docs.meoo.com/pricing",
+      "source_date": "2026-11-16",
+      "notes": "领取后 7 天有效；输入与输出共同消耗积分。"
+    },
+    {
+      "id": "modelscope",
+      "provider": "魔搭社区",
+      "name": "魔搭每日登录魔粒",
+      "amount": 200,
+      "unit": "魔粒",
+      "claim_kind": "login",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "same_cycle"
+      },
+      "link": "https://www.modelscope.cn/posts/435591",
+      "source_date": "2026-11-14",
+      "notes": "绑定阿里云账号后每日再加 50；日赠当日有效。"
+    },
+    {
+      "id": "xiaohuanxiong",
+      "provider": "商汤",
+      "name": "小浣熊免费版每日积分",
+      "amount": 300,
+      "unit": "积分",
+      "claim_kind": "auto",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "conditional_login",
+        "days": 7
+      },
+      "link": "https://doc.xiaohuanxiong.com/zh-hans/saas-user/user_manual/office_app/points_rules.html",
+      "source_date": "2026-11-14",
+      "notes": "每天 0 点自动到账；未登录当日清零，登录后含当天共 7 个自然日。"
+    },
+    {
+      "id": "astudio",
+      "provider": "讯飞",
+      "name": "AStudio 体验版每日登录",
+      "amount": 100,
+      "unit": "积分",
+      "claim_kind": "login",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 31
+      },
+      "link": "https://agent.xfyun.cn/studio-guide/pricing",
+      "source_date": "2026-11-14",
+      "notes": "限电脑端；体验版限时开放。"
+    },
+    {
+      "id": "cloudflare",
+      "provider": "Cloudflare",
+      "name": "Workers AI 每日免费 Neurons",
+      "amount": 10000,
+      "unit": "Neurons",
+      "claim_kind": "auto",
+      "window": {
+        "kind": "daily_at",
+        "hour": 8,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "same_cycle"
+      },
+      "link": "https://developers.cloudflare.com/workers-ai/platform/pricing/",
+      "source_date": "2026-11-15",
+      "notes": "北京时间 08:00 重置，不累积；免费计划超额即停。"
+    },
+    {
+      "id": "openrouter-ernie",
+      "provider": "OpenRouter",
+      "name": "ERNIE 5.5 Flash Preview 限免",
+      "amount": 50,
+      "unit": "次",
+      "claim_kind": "auto",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "same_cycle"
+      },
+      "shared_group": "openrouter-free",
+      "link": "https://openrouter.ai/baidu/ernie-5.5-flash-preview:free",
+      "source_date": "2026-11-14",
+      "notes": "所有免费模型共享每天 50 次、每分钟 20 次；失败请求也计入。"
+    },
+    {
+      "id": "minimax",
+      "provider": "MiniMax",
+      "name": "MiniMax Code 每日签到",
+      "amount": 400,
+      "unit": "积分",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 30
+      },
+      "link": "https://agent.minimax.cn/docs/code/account/usage",
+      "source_date": "2026-11-14",
+      "notes": "连续第 4、7 天单日奖励 1000；积分仅用于 MiniMax Code。"
+    },
+    {
+      "id": "mobileclaw",
+      "provider": "移动云",
+      "name": "MobileClaw 每日登录",
+      "amount": 1000000,
+      "unit": "token",
+      "claim_kind": "login",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 30
+      },
+      "campaign_end": "2026-12-31T15:59:00Z",
+      "link": "https://ecloud.10086.cn/mobilecloud/act/2026-double11",
+      "source_date": "2026-11-16",
+      "notes": "限电脑端；仅用于产品内免费体验模型。"
+    },
+    {
+      "id": "qoder-cn",
+      "provider": "Qoder",
+      "name": "Qoder CN 每日 100 Credits",
+      "amount": 100,
+      "unit": "Credits",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 10,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 30
+      },
+      "link": "https://docs.qoder.cn/events/100credits",
+      "source_date": "2026-11-16",
+      "notes": "每天 10:00 至次日 10:00 前领取，每轮一次，错过不补。"
+    },
+    {
+      "id": "trae",
+      "provider": "TRAE",
+      "name": "TRAE 每日签到",
+      "amount": 100,
+      "unit": "积分",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 31
+      },
+      "link": "https://docs.trae.cn/ide_plans-and-billing",
+      "source_date": "2026-11-14",
+      "notes": "免费账号每天 100，会员 200；仅电脑端。"
+    },
+    {
+      "id": "wps",
+      "provider": "WPS",
+      "name": "WPS 灵犀每日签到",
+      "amount": 100,
+      "unit": "智点",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 30
+      },
+      "link": "https://www.lingxi.cn/docs#06-credits--%E6%99%BA%E7%82%B9%E8%AF%B4%E6%98%8E",
+      "source_date": "2026-11-14",
+      "notes": "连续签到第 7 天起每天 200；到期以页面显示为准，此处按 30 天记。"
+    },
+    {
+      "id": "ima",
+      "provider": "腾讯",
+      "name": "腾讯 ima 每日签到",
+      "amount": 50,
+      "unit": "算力",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "same_cycle"
+      },
+      "link": "https://ima.qq.com/",
+      "source_date": "2026-11-18",
+      "notes": "连续签满 7 天另有随机算力奖励。"
+    },
+    {
+      "id": "qoder-intl",
+      "provider": "Qoder",
+      "name": "Qoder 国际版每日 100 Credits",
+      "amount": 100,
+      "unit": "Credits",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 10,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 30
+      },
+      "link": "https://qoder.cn/activities",
+      "source_date": "2026-11-18",
+      "notes": "每天 10:00（UTC+8）刷新窗口；团队/企业账号不适用。"
+    },
+    {
+      "id": "workbuddy",
+      "provider": "腾讯",
+      "name": "WorkBuddy 加油站积分",
+      "amount": 100,
+      "unit": "积分",
+      "claim_kind": "check_in",
+      "window": {
+        "kind": "daily_at",
+        "hour": 0,
+        "minute": 0
+      },
+      "expiry_rule": {
+        "kind": "relative_days",
+        "days": 30
+      },
+      "link": "https://www.workbuddy.cn/",
+      "source_date": "2026-11-08",
+      "notes": "电脑客户端领取；页面未标明有效期，此处按 30 天记。"
+    }
+  ]
+}

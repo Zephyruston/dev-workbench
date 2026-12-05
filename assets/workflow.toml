@@ -1,0 +1,65 @@
+# 开发工作台默认流程定义。可在数据目录放置同名 workflow.toml 覆盖。
+# 每个阶段必填：id、name、purpose、exit；tools、skills、manages 可为空数组。
+
+[[stages]]
+id = "stocktake"
+name = "盘点领粮"
+purpose = "把当天能领的额度领到手，确认余额与过期时间，决定今天有没有子弹。"
+tools = ["本工作台", "hvoyai 免费额度页"]
+skills = []
+manages = ["领取清单与窗口倒计时", "领取流水与按单位余额", "最近到期提醒"]
+exit = "今日可领项已处理，余额与过期时间已更新"
+
+[[stages]]
+id = "capture"
+name = "捕获"
+purpose = "灵感出现时先记下来，不要求立刻开工，也不要求在当下有额度。"
+tools = ["本工作台"]
+skills = []
+manages = ["灵感收件箱", "可选的 token 预估与目标单位", "来源与备注"]
+exit = "灵感已落库，状态为待分诊"
+
+[[stages]]
+id = "triage"
+name = "分诊"
+purpose = "判断现在能不能开工：有没有有效额度、预估够不够、值不值得现在做。"
+tools = ["本工作台"]
+skills = []
+manages = ["开工闸门判定", "阻塞原因", "可开工提示与优先级"]
+exit = "灵感进入就绪队列，或被明确搁置"
+
+[[stages]]
+id = "plan"
+name = "规划"
+purpose = "把就绪的灵感变成可执行、可验收的变更，并核对预算与余额。"
+tools = ["openspec new", "openspec instructions", "openspec validate"]
+skills = ["openspec-propose"]
+manages = ["关联变更名与链接", "预算与可用额度对照", "阶段推进与出口条件"]
+exit = "proposal、design、specs、tasks 全部完成"
+
+[[stages]]
+id = "execute"
+name = "执行"
+purpose = "按任务逐条让 AI 实现，边写边验证，并记录实际消耗。"
+tools = ["openspec apply", "cargo", "git"]
+skills = ["openspec-apply-change"]
+manages = ["当前任务与进度", "消耗记账", "会话备注与阻塞"]
+exit = "tasks 全部完成，检查项全绿"
+
+[[stages]]
+id = "verify"
+name = "验证"
+purpose = "跑测试、静态检查与差异审查，确认行为符合规格而不是只编译通过。"
+tools = ["cargo test", "cargo clippy", "cargo fmt --check", "git diff"]
+skills = []
+manages = ["验证清单", "失败记录与返工点", "验证结论"]
+exit = "测试与检查全部通过，差异已审查"
+
+[[stages]]
+id = "archive"
+name = "归档"
+purpose = "归档变更，复盘预估与实际消耗，把经验留给下一次。"
+tools = ["openspec archive"]
+skills = ["openspec-archive-change"]
+manages = ["预估与实际消耗对比", "经验标签", "归档结果"]
+exit = "变更已归档，主 spec 已更新"
